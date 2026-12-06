@@ -7,6 +7,8 @@ import pool from './db/pool.js';
 import expensesRouter from './routes/expenses.js';
 import groceriesRouter from './routes/groceries.js';
 import maintenanceRouter from './routes/maintenance.js';
+import { RedisStore } from 'connect-redis';
+import { redisClient } from './services/redis.js';
 
 const app = express();
 const port = 3000;
@@ -17,17 +19,20 @@ async function isHouseholdMember(
 ): Promise<boolean> {
     const result = await pool.query(
         `
-        SELECT 1
-        FROM household_members
-        WHERE user_id = $1
-          AND household_id = $2
-        LIMIT 1
+            SELECT 1
+            FROM household_members
+            WHERE user_id = $1
+              AND household_id = $2
+                LIMIT 1
         `,
         [userId, householdId]
     );
 
     return result.rows.length > 0;
 }
+
+
+
 
 app.use(
     cors({
@@ -38,14 +43,26 @@ app.use(
 
 app.use(express.json());
 
+const sessionSecret = process.env.SESSION_SECRET;
+
+if (!sessionSecret) {
+    throw new Error('SESSION_SECRET is missing from server/.env');
+}
+
 app.use(
     session({
-        secret: 'development-secret',
+        store: new RedisStore({
+            client: redisClient,
+            prefix: 'housesync:sess:'
+        }),
+        secret: sessionSecret,
         resave: false,
         saveUninitialized: false,
         cookie: {
             httpOnly: true,
-            secure: false
+            sameSite: 'lax',
+            secure: false, // Local development over HTTP only
+            maxAge: 1000 * 60 * 60 * 24
         }
     })
 );
@@ -55,8 +72,8 @@ app.use(groceriesRouter);
 app.use(maintenanceRouter);
 
 app.get('/', (req, res) => {
-    res.json({ 
-        message: 'Hello from the backend!' 
+    res.json({
+        message: 'Hello from the backend!'
     });
 });
 
@@ -87,16 +104,16 @@ app.get('/households', async (req, res) => {
 
         const result = await pool.query(
             `
-            SELECT
-                households.id,
-                households.name,
-                households.created_at,
-                household_members.role
-            FROM household_members
-            JOIN households
-                ON household_members.household_id = households.id
-            WHERE household_members.user_id = $1
-            ORDER BY households.created_at DESC
+                SELECT
+                    households.id,
+                    households.name,
+                    households.created_at,
+                    household_members.role
+                FROM household_members
+                         JOIN households
+                              ON household_members.household_id = households.id
+                WHERE household_members.user_id = $1
+                ORDER BY households.created_at DESC
             `,
             [userId]
         );
@@ -126,9 +143,9 @@ app.get('/households/:householdId/members', async (req, res) => {
 
         const check = await pool.query(
             `SELECT 1
-            FROM household_members
-            WHERE user_id = $1
-            AND household_id = $2`,
+             FROM household_members
+             WHERE user_id = $1
+               AND household_id = $2`,
             [userId, householdId]
         );
 
@@ -477,16 +494,16 @@ app.post('/households/:householdId/chores', async (req, res) => {
 
         const result = await pool.query(
             `
-            INSERT INTO chores (
-                household_id,
-                title,
-                description,
-                assigned_to,
-                created_by,
-                due_date
-            )
-            VALUES ($1, $2, $3, $4, $5, $6)
-            RETURNING *
+                INSERT INTO chores (
+                    household_id,
+                    title,
+                    description,
+                    assigned_to,
+                    created_by,
+                    due_date
+                )
+                VALUES ($1, $2, $3, $4, $5, $6)
+                    RETURNING *
             `,
             [
                 householdId,
@@ -558,15 +575,15 @@ app.patch('/chores/:choreId/status', async (req, res) => {
         // 5. Update the chore
         const result = await pool.query(
             `
-            UPDATE chores
-            SET
-                status = $1,
-                completed_at = CASE
-                    WHEN $1 = 'completed' THEN NOW()
-                    ELSE NULL
-                END
-            WHERE id = $2
-            RETURNING *
+                UPDATE chores
+                SET
+                    status = $1,
+                    completed_at = CASE
+                                       WHEN $1 = 'completed' THEN NOW()
+                                       ELSE NULL
+                        END
+                WHERE id = $2
+                    RETURNING *
             `,
             [status, choreId]
         );
@@ -595,9 +612,9 @@ app.patch('/chores/:choreId', async (req, res) => {
 
         const choreResult = await pool.query(
             `
-            SELECT household_id
-            FROM chores
-            WHERE id = $1
+                SELECT household_id
+                FROM chores
+                WHERE id = $1
             `,
             [choreId]
         );
@@ -760,6 +777,20 @@ app.delete('/chores/:choreId', async (req, res) => {
     }
 });
 
-app.listen(port, () => {
-  console.log(`Server is running at http://localhost:${port}`);
-});
+
+async function startServer() {
+    try {
+        await redisClient.connect();
+
+        console.log('Redis connected');
+
+        app.listen(port, () => {
+            console.log(`HouseSync server running on port ${port}`);
+        });
+    } catch (error) {
+        console.error('Failed to start server:', error);
+        process.exit(1);
+    }
+}
+
+startServer();
