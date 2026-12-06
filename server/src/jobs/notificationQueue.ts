@@ -2,6 +2,7 @@
 import { Queue } from 'bullmq';
 
 export type ChoreAssignedJobData = {
+    eventId: string;
     choreId: number;
     recipientId: number;
 };

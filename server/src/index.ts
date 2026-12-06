@@ -9,6 +9,9 @@ import groceriesRouter from './routes/groceries.js';
 import maintenanceRouter from './routes/maintenance.js';
 import { RedisStore } from 'connect-redis';
 import { redisClient } from './services/redis.js';
+import { notificationQueue }
+    from './jobs/notificationQueue.js';
+import { randomUUID } from 'node:crypto';
 
 const app = express();
 const port = 3000;
@@ -515,7 +518,32 @@ app.post('/households/:householdId/chores', async (req, res) => {
             ]
         );
 
-        res.status(201).json(result.rows[0]);
+
+        const chore = result.rows[0];
+
+        if (assignedTo !== undefined && assignedTo !== null) {
+            try {
+                const job = await notificationQueue.add(
+                    'chore-assigned',
+                    {
+                        eventId: randomUUID(),
+                        choreId: chore.id,
+                        recipientId: Number(assignedTo)
+                    }
+                );
+                console.log(
+                    `Queued notification job ${job.id} for chore ${chore.id}`
+                );
+
+            } catch (queueError) {
+                console.error(
+                    'Chore saved, but notification could not be queued:',
+                    queueError
+                );
+            }
+        }
+
+        return res.status(201).json(chore);
 
     } catch (error) {
         console.error(error);
